@@ -1,0 +1,141 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// Roulette AI Prediction Engine - Persistent Storage
+// ============================================================
+
+/// Every spin entered by users - the core data
+model Spin {
+  id          String   @id @default(cuid())
+  number      Int      // 0-36 roulette number
+  dozen       Int      // 0,1,2,3 - which dozen
+  sessionId   String   // which session entered this
+  createdAt   DateTime @default(now())
+
+  // Relations
+  predictions       Prediction[]  @relation("TriggeredPredictions")
+  verifiedPredictions Prediction[] @relation("VerifiedPredictions")
+}
+
+/// Every prediction made by the AI system
+model Prediction {
+  id                String   @id @default(cuid())
+  spinId            String   // which spin triggered this prediction
+  predictedDozens   String   // JSON array e.g. "[1,2]"
+  patternType       String   // beem, two-dozen, bayesian, etc.
+  confidence        Float    // 0.0 to 1.0
+  source            String   // which system made this prediction
+  systemLabel       String   // system1, system2, system3, combined
+  wasWin            Boolean? // null = pending, true = win, false = miss
+  verifiedAt        DateTime?
+  createdAt         DateTime @default(now())
+
+  // The next spin that verified this prediction
+  verifiedBySpinId  String?
+  verifiedBySpin    Spin?    @relation("VerifiedPredictions", fields: [verifiedBySpinId], references: [id])
+
+  // Which spin triggered this
+  triggerSpin       Spin     @relation("TriggeredPredictions", fields: [spinId], references: [id])
+
+  // Indexes
+  @@index([wasWin])
+  @@index([patternType])
+  @@index([systemLabel])
+  @@index([createdAt])
+}
+
+/// Pattern memory - persistent learning across sessions
+/// Tracks which patterns hit/miss and their learned weights
+model PatternMemory {
+  id               String   @id @default(cuid())
+  patternKey       String   @unique // e.g. "beem:1-2-3:system1"
+  predictedDozens  String   // JSON array e.g. "[1,2]"
+  hitCount         Int      @default(0)
+  missCount        Int      @default(0)
+  weight           Float    @default(1.0)
+  emaWeight        Float    @default(1.0)
+  bayesianPrior    Float    @default(0.333)
+  bayesianPosterior Float   @default(0.333)
+  lastSeenAt       DateTime @default(now())
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Miss patterns from this pattern
+  missPatterns     MissPattern[]
+
+  @@index([patternKey])
+}
+
+/// Miss Pattern tracking - WHAT went wrong and WHY
+/// This is the KEY table for preventing future misses
+model MissPattern {
+  id              String   @id @default(cuid())
+  patternMemoryId String   // which pattern this miss belongs to
+  actualDozen     Int      // which dozen actually came
+  predictedDozens String   // what we predicted (JSON array)
+  contextSnapshot String   // JSON: entropy, gap, streak status at time of miss
+  spinSequence    String   // JSON: last 5-10 dozen sequence at time of miss
+  missType        String   // "wrong-dozen", "overconfident", "noise", "streak-break"
+  severity        Float    // 0.0-1.0 how bad was this miss
+  occurrenceCount Int      @default(1) // how many times this exact miss pattern occurred
+  lastOccurredAt  DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  patternMemory   PatternMemory @relation(fields: [patternMemoryId], references: [id])
+
+  @@index([missType])
+  @@index([actualDozen])
+  @@index([occurrenceCount])
+}
+
+/// System performance tracking - which AI system works best when
+model SystemPerformance {
+  id            String   @id @default(cuid())
+  systemName    String   // system1, system2, system3, combined, bayesian, markov...
+  contextKey    String   // patternType:entropy:gap:streak
+  wins          Int      @default(0)
+  total         Int      @default(0)
+  emaWinRate    Float    @default(0.5)
+  lastUpdatedAt DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([systemName, contextKey])
+  @@index([systemName])
+}
+
+/// Global stats - aggregate statistics persisted across sessions
+model GlobalStats {
+  id              String   @id @default(cuid())
+  key             String   @unique // e.g. "totalSpins", "globalWinRate", "bestStreak"
+  value           String   // stored as string, parse on read
+  updatedAt       DateTime @updatedAt
+}
+
+/// Settings - persistent configuration (server URL, XGBoost config, etc.)
+model Settings {
+  id              String   @id @default(cuid())
+  key             String   @unique // e.g. "xgboostServerUrl", "xgboostEnabled", "modelVersion"
+  value           String   // stored as string, parse on read
+  updatedAt       DateTime @updatedAt
+}
+
+/// XGBoost Model Training History - tracks when models were trained
+model XGBoostTrainingLog {
+  id              String   @id @default(cuid())
+  modelVersion    String   // version identifier
+  trainingSpins   Int      // how many spins used for training
+  accuracy        Float    @default(0) // model accuracy on test set
+  features        String   // JSON: list of features used
+  hyperparams     String   // JSON: XGBoost hyperparameters
+  isActive        Boolean  @default(false) // is this the active model?
+  trainedAt       DateTime @default(now())
+}
